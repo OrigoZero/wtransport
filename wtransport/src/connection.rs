@@ -110,6 +110,7 @@ use crate::VarInt;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
+use wtransport_proto::capsule::capsules::CloseWebTransportSession;
 
 /// A WebTransport session connection.
 ///
@@ -304,6 +305,22 @@ impl Connection {
     /// Closes the connection immediately.
     pub fn close(&self, error_code: VarInt, reason: &[u8]) {
         self.quic_connection.close(varint_w2q(error_code), reason);
+    }
+
+    /// Closes the WebTransport session, telling the peer `error_code` and `reason`.
+    ///
+    /// The two travel in a `CLOSE_WEBTRANSPORT_SESSION` capsule, which is what a
+    /// browser reads them from (its `WebTransport.closed` resolves with them);
+    /// the code and reason of [`close`](Self::close) end the QUIC connection
+    /// under the session, and a browser reports that as a lost connection.
+    ///
+    /// Returns at once. The peer ends the connection once it has read the
+    /// capsule, which [`closed`](Self::closed) waits for; [`close`](Self::close)
+    /// drops a capsule that is still on its way. The first call counts, and a
+    /// reason longer than 1024 bytes is cut.
+    pub fn close_session(&self, error_code: u32, reason: &str) {
+        self.driver
+            .close_session(CloseWebTransportSession::new(error_code, reason));
     }
 
     /// Waits for the connection to be closed for any reason.
