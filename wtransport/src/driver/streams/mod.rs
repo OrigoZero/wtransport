@@ -53,6 +53,12 @@ impl QuicSendStream {
         }
     }
 
+    /// Ends the stream without waiting for the peer to have read it.
+    #[inline(always)]
+    pub fn end(&mut self) {
+        let _ = self.0.finish();
+    }
+
     #[inline(always)]
     pub fn set_priority(&self, priority: i32) {
         let _ = self.0.set_priority(priority);
@@ -550,6 +556,10 @@ pub mod session {
 
         pub async fn finish(&mut self) {
             let _ = self.stream.0.finish().await;
+        }
+
+        pub fn end(&mut self) {
+            self.stream.0.end();
         }
 
         pub fn reset(&mut self, error_code: VarInt) {

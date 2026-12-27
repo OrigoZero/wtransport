@@ -82,4 +82,30 @@ mod tests {
         assert_eq!(close.error_code(), VarInt::from_u32(0));
         assert_eq!(close.reason(), "");
     }
+
+    fn parse_close(frame: &Frame) -> capsules::CloseWebTransportSession {
+        let capsule = Capsule::with_frame(frame).expect("A capsule");
+        capsules::CloseWebTransportSession::with_capsule(&capsule).expect("Should parse")
+    }
+
+    #[test]
+    fn a_generated_close_wt_session_reads_back() {
+        for (code, reason) in [(0, ""), (7, "restarting"), (u32::MAX, "päällä")] {
+            let frame = capsules::CloseWebTransportSession::new(code, reason).generate_frame();
+            let close = parse_close(&frame);
+            assert_eq!(close.error_code(), VarInt::from_u32(code));
+            assert_eq!(close.reason(), reason);
+        }
+    }
+
+    #[test]
+    fn a_close_wt_session_reason_is_cut_at_a_character() {
+        let max = capsules::CloseWebTransportSession::MAX_REASON_LEN;
+        let frame = capsules::CloseWebTransportSession::new(1, &"é".repeat(max)).generate_frame();
+        assert_eq!(parse_close(&frame).reason(), "é".repeat(max / 2));
+
+        let odd = format!("a{}", "é".repeat(max));
+        let frame = capsules::CloseWebTransportSession::new(1, &odd).generate_frame();
+        assert_eq!(parse_close(&frame).reason().len(), max - 1);
+    }
 }

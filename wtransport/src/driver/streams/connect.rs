@@ -30,6 +30,18 @@ impl ConnectStream {
         self.stream = Some(stream);
     }
 
+    /// Writes the capsule that ends the session on the session stream and ends
+    /// this side of the stream. The peer ends its own side in answer, which
+    /// [`run`](Self::run) reads.
+    pub async fn send_close(&mut self, close: &capsules::CloseWebTransportSession) {
+        if let Some(stream) = self.stream.as_mut() {
+            match stream.write_frame(close.generate_frame()).await {
+                Ok(()) => stream.end(),
+                Err(error) => debug!("Session close not written: {:?}", error),
+            }
+        }
+    }
+
     pub async fn run(&mut self) -> DriverError {
         let stream = match self.stream.as_mut() {
             Some(stream) => stream,

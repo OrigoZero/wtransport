@@ -15,6 +15,7 @@ use crate::stream::OpeningBiStream;
 use crate::stream::OpeningUniStream;
 use crate::SessionId;
 use tokio::sync::mpsc;
+use tokio::sync::watch;
 use tokio::sync::Mutex;
 use tracing::debug;
 use tracing::debug_span;
@@ -22,6 +23,7 @@ use tracing::instrument;
 use tracing::trace;
 use tracing::Instrument;
 use utils::BiChannelEndpoint;
+use wtransport_proto::capsule::capsules::CloseWebTransportSession;
 use wtransport_proto::error::ErrorCode;
 use wtransport_proto::frame::Frame;
 use wtransport_proto::session::SessionRequest;
@@ -42,6 +44,7 @@ pub struct Driver {
     ready_uni_wt_streams: Mutex<mpsc::Receiver<StreamUniRemoteWT>>,
     ready_bi_wt_streams: Mutex<mpsc::Receiver<StreamBiRemoteWT>>,
     ready_datagrams: Mutex<mpsc::Receiver<Datagram>>,
+    session_close: watch::Sender<Option<CloseWebTransportSession>>,
     driver_result: SharedResultGet<DriverError>,
 }
 
@@ -52,6 +55,7 @@ impl Driver {
         let ready_uni_wt_streams = mpsc::channel(4);
         let ready_bi_wt_streams = mpsc::channel(1);
         let ready_datagrams = mpsc::channel(1);
+        let session_close = watch::channel(None);
         let driver_result = shared_result();
 
         tokio::spawn(
@@ -62,6 +66,7 @@ impl Driver {
                 ready_uni_wt_streams.0,
                 ready_bi_wt_streams.0,
                 ready_datagrams.0,
+                session_close.1,
                 driver_result.0,
             )
             .run()
@@ -75,6 +80,7 @@ impl Driver {
             ready_uni_wt_streams: Mutex::new(ready_uni_wt_streams.1),
             ready_bi_wt_streams: Mutex::new(ready_bi_wt_streams.1),
             ready_datagrams: Mutex::new(ready_datagrams.1),
+            session_close: session_close.0,
             driver_result: driver_result.1,
         }
     }
@@ -227,6 +233,17 @@ impl Driver {
         }
     }
 
+    /// Asks the worker to end the session with `close`. The first call counts.
+    pub fn close_session(&self, close: CloseWebTransportSession) {
+        self.session_close.send_if_modified(|asked| {
+            let first = asked.is_none();
+            if first {
+                *asked = Some(close);
+            }
+            first
+        });
+    }
+
     async fn result(&self) -> DriverError {
         match self.driver_result.result().await {
             Some(error) => error,
@@ -260,6 +277,7 @@ mod worker {
         ready_uni_wt_streams: mpsc::Sender<StreamUniRemoteWT>,
         ready_bi_wt_streams: mpsc::Sender<StreamBiRemoteWT>,
         ready_datagrams: mpsc::Sender<Datagram>,
+        session_close: watch::Receiver<Option<CloseWebTransportSession>>,
         driver_result: SharedResultSet<DriverError>,
         local_settings_stream: LocalSettingsStream,
         remote_settings_stream: RemoteSettingsStream,
@@ -276,6 +294,7 @@ mod worker {
             ready_uni_wt_streams: mpsc::Sender<StreamUniRemoteWT>,
             ready_bi_wt_streams: mpsc::Sender<StreamBiRemoteWT>,
             ready_datagrams: mpsc::Sender<Datagram>,
+            session_close: watch::Receiver<Option<CloseWebTransportSession>>,
             driver_result: SharedResultSet<DriverError>,
         ) -> Self {
             Self {
@@ -285,6 +304,7 @@ mod worker {
                 ready_uni_wt_streams,
                 ready_bi_wt_streams,
                 ready_datagrams,
+                session_close,
                 driver_result,
                 local_settings_stream: LocalSettingsStream::empty(),
                 remote_settings_stream: RemoteSettingsStream::empty(),
@@ -372,6 +392,15 @@ mod worker {
                             }
                             None => return Err(DriverError::NotConnected),
                         };
+                    }
+
+                    // A close asked for before the session's stream is here waits
+                    // for it.
+                    Ok(()) = self.session_close.changed(), if !self.connect_stream.is_empty() => {
+                        let close = self.session_close.borrow_and_update().clone();
+                        if let Some(close) = close {
+                            self.connect_stream.send_close(&close).await;
+                        }
                     }
 
                     error = Self::run_control_streams(&mut self.local_settings_stream,
